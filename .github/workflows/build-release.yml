@@ -35,7 +35,7 @@ jobs:
           ZIP=$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: No project ZIP found in repository root."
+            echo "ERROR: No project ZIP found."
             exit 1
           fi
 
@@ -50,8 +50,7 @@ jobs:
           \) | head -n 1)
 
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: No Gradle settings file found inside ZIP."
-            echo "ZIP contents:"
+            echo "ERROR: Gradle settings file not found."
             find extracted -maxdepth 5 -type f | head -200
             exit 1
           fi
@@ -60,7 +59,7 @@ jobs:
 
           if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
              [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "ERROR: Android app module not found."
+            echo "ERROR: Android app Gradle file not found."
             exit 1
           fi
 
@@ -69,17 +68,15 @@ jobs:
 
       - name: Check Android SDK
         run: |
-          echo "ANDROID_HOME=${ANDROID_HOME:-not set}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-not set}"
-
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 
           if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
-            echo "ERROR: Android SDK not found on runner."
+            echo "ERROR: Android SDK not found."
             exit 1
           fi
 
-          echo "Installed SDK platforms:"
+          echo "Android SDK: $SDK"
+          echo "Installed platforms:"
           ls -la "$SDK/platforms" || true
 
           echo "Installed build tools:"
@@ -90,24 +87,87 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Fix Java and Kotlin JVM compatibility
+        run: |
+          python3 - "$PROJECT_DIR/app/build.gradle" <<'PY'
+          import sys
+          import re
+
+          path = sys.argv[1]
+
+          with open(path, encoding="utf-8") as f:
+              content = f.read()
+
+          # Update or insert Java compile options
+          java_block = """compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+          }"""
+
+          if re.search(r'compileOptions\s*\{', content):
+              content = re.sub(
+                  r'compileOptions\s*\{.*?\}',
+                  java_block,
+                  content,
+                  count=1,
+                  flags=re.S
+              )
+          else:
+              content = re.sub(
+                  r'android\s*\{',
+                  'android {\n    ' + java_block,
+                  content,
+                  count=1
+              )
+
+          # Update Kotlin JVM target
+          kotlin_block = "kotlinOptions { jvmTarget = '17' }"
+
+          if re.search(r'kotlinOptions\s*\{', content):
+              content = re.sub(
+                  r'kotlinOptions\s*\{.*?\}',
+                  kotlin_block,
+                  content,
+                  count=1,
+                  flags=re.S
+              )
+          else:
+              android_match = re.search(r'android\s*\{', content)
+
+              if android_match:
+                  # Add Kotlin options inside the Android block
+                  content += "\n" + kotlin_block + "\n"
+              else:
+                  content += "\n" + kotlin_block + "\n"
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(content)
+
+          print("Java and Kotlin JVM target set to 17.")
+          PY
+
+      - name: Show corrected Gradle configuration
+        run: |
+          echo "Application Gradle configuration:"
+          cat "$PROJECT_DIR/app/build.gradle"
+
       - name: Build release APK
         run: |
           cd "$PROJECT_DIR"
           gradle --no-daemon assembleRelease
 
       - name: Find generated APK
-        id: apk
         run: |
           APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
             -type f -name '*.apk' | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: Release APK was not generated."
+            echo "ERROR: Release APK not generated."
             exit 1
           fi
 
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          echo "Generated APK: $APK"
+          echo "APK generated: $APK"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
