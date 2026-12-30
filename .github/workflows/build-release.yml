@@ -1,12 +1,13 @@
-name: Build and Release Island Quest Anime
+
+name: Island Quest Anime - Build APK and Release
 
 on:
   workflow_dispatch:
     inputs:
       release_name:
-        description: 'GitHub release title'
+        description: GitHub release title
         required: false
-        default: 'Island Quest Anime Adventure'
+        default: Island Quest Anime Adventure
 
 permissions:
   contents: write
@@ -14,43 +15,47 @@ permissions:
 jobs:
   build-release:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      # Use the Android SDK preinstalled on the GitHub-hosted runner.
-      # Deliberately do not invoke sdkmanager or setup-android.
-      - name: Check preinstalled Android SDK
-        shell: bash
+      - name: Check project files
         run: |
-          set -euxo pipefail
-          echo "ANDROID_HOME=${ANDROID_HOME:-not-set}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-not-set}"
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          test -n "$SDK"
-          test -d "$SDK/platforms/android-35"
-          test -d "$SDK/build-tools/35.0.0"
-          ls -la "$SDK/platforms"
-          ls -la "$SDK/build-tools"
+          echo "Repository root:"
+          pwd
+          ls -la
+          test -f settings.gradle
+          test -f build.gradle
+          test -f app/build.gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          yes | sdkmanager --licenses || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Build installable release APK
+      - name: Build release APK
         run: gradle --no-daemon assembleRelease
 
       - name: Verify APK
-        run: test -s app/build/outputs/apk/release/app-release.apk
+        run: |
+          test -s app/build/outputs/apk/release/app-release.apk
 
-      - name: Create GitHub release and attach APK
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: island-quest-anime-${{ github.run_number }}
