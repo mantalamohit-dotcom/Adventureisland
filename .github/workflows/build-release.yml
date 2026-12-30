@@ -36,6 +36,8 @@ jobs:
             exit 1
           fi
 
+          echo "Project ZIP: $ZIP"
+
           mkdir -p extracted
           unzip -q "$ZIP" -d extracted
 
@@ -46,6 +48,7 @@ jobs:
 
           if [ -z "$SETTINGS" ]; then
             echo "ERROR: Gradle settings file not found."
+            find extracted -maxdepth 5 -type f | head -200
             exit 1
           fi
 
@@ -69,7 +72,9 @@ jobs:
           fi
 
           echo "Android SDK: $SDK"
+          echo "Platforms:"
           ls "$SDK/platforms" || true
+          echo "Build tools:"
           ls "$SDK/build-tools" || true
 
       - name: Set up Gradle
@@ -77,7 +82,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Correct Java and Kotlin JVM targets
+      - name: Fix Java JVM target
         run: |
           python3 - "$PROJECT_DIR/app/build.gradle" <<'PY'
           import sys
@@ -88,52 +93,57 @@ jobs:
           with open(path, encoding="utf-8") as f:
               content = f.read()
 
-          # Replace or add Java compile options.
-          java_block = """compileOptions {
-              sourceCompatibility JavaVersion.VERSION_17
-              targetCompatibility JavaVersion.VERSION_17
-          }"""
+          match = re.search(r'compileOptions\s*\{', content)
 
-          if re.search(r'compileOptions\s*\{', content):
-              content = re.sub(
-                  r'compileOptions\s*\{[^{}]*\}',
-                  java_block,
-                  content,
-                  count=1,
-                  flags=re.S
-              )
+          if match:
+              start = match.end()
+              depth = 1
+              end = start
+
+              while end < len(content) and depth:
+                  if content[end] == '{':
+                      depth += 1
+                  elif content[end] == '}':
+                      depth -= 1
+                  end += 1
+
+              if depth:
+                  raise SystemExit("Unclosed compileOptions block")
+
+              block = content[start:end-1]
+
+              for key in ("sourceCompatibility", "targetCompatibility"):
+                  pattern = rf'{key}\s+[^;\n]+'
+                  replacement = f'{key} JavaVersion.VERSION_17'
+
+                  if re.search(pattern, block):
+                      block = re.sub(pattern, replacement, block, count=1)
+                  else:
+                      block += f'\n        {replacement}\n'
+
+              content = content[:start] + block + content[end-1:]
+
           else:
-              content = re.sub(
-                  r'android\s*\{',
-                  'android {\n    ' + java_block,
-                  content,
-                  count=1
-              )
+              android_match = re.search(r'android\s*\{', content)
 
-          # Remove old kotlinOptions blocks, including the
-          # incorrectly inserted top-level block from the
-          # previous workflow.
-          content = re.sub(
-              r'(?m)^\s*kotlinOptions\s*\{[^{}]*\}\s*',
-              '',
-              content
-          )
+              if not android_match:
+                  raise SystemExit("Android configuration block not found")
 
-          # Configure Kotlin compilation at project level.
-          content += """
-
-          tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
-              kotlinOptions {
-                  jvmTarget = "17"
+              insertion = """
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
               }
-          }
-          """
+              """
+
+              position = android_match.end()
+              content = content[:position] + insertion + content[position:]
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(content)
 
-          print("Java target: 17")
-          print("Kotlin target: 17")
+          print("Java source compatibility: 17")
+          print("Java target compatibility: 17")
           PY
 
       - name: Build release APK
@@ -141,18 +151,18 @@ jobs:
           cd "$PROJECT_DIR"
           gradle --no-daemon assembleRelease
 
-      - name: Find generated APK
+      - name: Verify generated APK
         run: |
           APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
             -type f -name '*.apk' | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: APK not generated."
+            echo "ERROR: Release APK not generated."
             exit 1
           fi
 
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          echo "APK found: $APK"
+          echo "APK generated successfully: $APK"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
