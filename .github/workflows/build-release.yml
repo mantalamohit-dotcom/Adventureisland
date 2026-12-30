@@ -25,21 +25,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Locate and extract Android project ZIP
+      - name: Extract Android project ZIP
         run: |
           set -e
-
-          echo "Repository contents:"
-          ls -la
 
           ZIP=$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: No project ZIP found."
+            echo "ERROR: Project ZIP not found."
             exit 1
           fi
-
-          echo "Using ZIP: $ZIP"
 
           mkdir -p extracted
           unzip -q "$ZIP" -d extracted
@@ -51,20 +46,18 @@ jobs:
 
           if [ -z "$SETTINGS" ]; then
             echo "ERROR: Gradle settings file not found."
-            find extracted -maxdepth 5 -type f | head -200
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
 
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
-             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "ERROR: Android app Gradle file not found."
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "ERROR: app/build.gradle not found."
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Android project found: $PROJECT_DIR"
+          echo "Project found: $PROJECT_DIR"
 
       - name: Check Android SDK
         run: |
@@ -76,18 +69,15 @@ jobs:
           fi
 
           echo "Android SDK: $SDK"
-          echo "Installed platforms:"
-          ls -la "$SDK/platforms" || true
-
-          echo "Installed build tools:"
-          ls -la "$SDK/build-tools" || true
+          ls "$SDK/platforms" || true
+          ls "$SDK/build-tools" || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Fix Java and Kotlin JVM compatibility
+      - name: Correct Java and Kotlin JVM targets
         run: |
           python3 - "$PROJECT_DIR/app/build.gradle" <<'PY'
           import sys
@@ -98,7 +88,7 @@ jobs:
           with open(path, encoding="utf-8") as f:
               content = f.read()
 
-          # Update or insert Java compile options
+          # Replace or add Java compile options.
           java_block = """compileOptions {
               sourceCompatibility JavaVersion.VERSION_17
               targetCompatibility JavaVersion.VERSION_17
@@ -106,7 +96,7 @@ jobs:
 
           if re.search(r'compileOptions\s*\{', content):
               content = re.sub(
-                  r'compileOptions\s*\{.*?\}',
+                  r'compileOptions\s*\{[^{}]*\}',
                   java_block,
                   content,
                   count=1,
@@ -120,36 +110,31 @@ jobs:
                   count=1
               )
 
-          # Update Kotlin JVM target
-          kotlin_block = "kotlinOptions { jvmTarget = '17' }"
+          # Remove old kotlinOptions blocks, including the
+          # incorrectly inserted top-level block from the
+          # previous workflow.
+          content = re.sub(
+              r'(?m)^\s*kotlinOptions\s*\{[^{}]*\}\s*',
+              '',
+              content
+          )
 
-          if re.search(r'kotlinOptions\s*\{', content):
-              content = re.sub(
-                  r'kotlinOptions\s*\{.*?\}',
-                  kotlin_block,
-                  content,
-                  count=1,
-                  flags=re.S
-              )
-          else:
-              android_match = re.search(r'android\s*\{', content)
+          # Configure Kotlin compilation at project level.
+          content += """
 
-              if android_match:
-                  # Add Kotlin options inside the Android block
-                  content += "\n" + kotlin_block + "\n"
-              else:
-                  content += "\n" + kotlin_block + "\n"
+          tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          """
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(content)
 
-          print("Java and Kotlin JVM target set to 17.")
+          print("Java target: 17")
+          print("Kotlin target: 17")
           PY
-
-      - name: Show corrected Gradle configuration
-        run: |
-          echo "Application Gradle configuration:"
-          cat "$PROJECT_DIR/app/build.gradle"
 
       - name: Build release APK
         run: |
@@ -162,12 +147,12 @@ jobs:
             -type f -name '*.apk' | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: Release APK not generated."
+            echo "ERROR: APK not generated."
             exit 1
           fi
 
           echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          echo "APK generated: $APK"
+          echo "APK found: $APK"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
