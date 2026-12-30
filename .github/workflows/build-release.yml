@@ -1,29 +1,118 @@
-      - name: Extract Android project
+name: Island Quest Anime - Build APK and Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_name:
+        description: GitHub release title
+        required: false
+        default: Island Quest Anime Adventure
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Locate and extract Android project ZIP
         run: |
-          ZIP=$(find . -maxdepth 1 -name '*.zip' | head -n 1)
+          set -e
+
+          echo "Repository contents:"
+          ls -la
+
+          ZIP=$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)
+
           if [ -z "$ZIP" ]; then
-            echo "No project ZIP found"
+            echo "ERROR: No project ZIP found in repository root."
             exit 1
           fi
 
-          mkdir -p project
-          unzip -q "$ZIP" -d project
+          echo "Using ZIP: $ZIP"
 
-          PROJECT_DIR=$(find project -name settings.gradle -o -name settings.gradle.kts | head -n 1 | xargs dirname)
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "Gradle project not found inside ZIP"
-            find project -maxdepth 4 -type f
+          mkdir -p extracted
+          unzip -q "$ZIP" -d extracted
+
+          SETTINGS=$(find extracted -type f \( \
+            -name settings.gradle -o \
+            -name settings.gradle.kts \
+          \) | head -n 1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: No Gradle settings file found inside ZIP."
+            echo "ZIP contents:"
+            find extracted -maxdepth 5 -type f | head -200
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
+             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: Android app module not found."
             exit 1
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Found project: $PROJECT_DIR"
+          echo "Android project found: $PROJECT_DIR"
+
+      - name: Check Android SDK
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-not set}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-not set}"
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          if [ -z "$SDK" ] || [ ! -d "$SDK" ]; then
+            echo "ERROR: Android SDK not found on runner."
+            exit 1
+          fi
+
+          echo "Installed SDK platforms:"
+          ls -la "$SDK/platforms" || true
+
+          echo "Installed build tools:"
+          ls -la "$SDK/build-tools" || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Build release APK
         run: |
           cd "$PROJECT_DIR"
           gradle --no-daemon assembleRelease
 
-      - name: Verify APK
+      - name: Find generated APK
+        id: apk
         run: |
-          find "$PROJECT_DIR/app/build/outputs/apk" -name '*.apk' -type f
+          APK=$(find "$PROJECT_DIR/app/build/outputs/apk/release" \
+            -type f -name '*.apk' | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: Release APK was not generated."
+            exit 1
+          fi
+
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          echo "Generated APK: $APK"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: island-quest-anime-${{ github.run_number }}
+          name: ${{ inputs.release_name }}
+          generate_release_notes: true
+          files: ${{ env.APK_PATH }}
